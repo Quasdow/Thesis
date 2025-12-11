@@ -1,0 +1,39 @@
+# =============================================================================
+# MCP Project Configuration - Paths and Parameters Only
+# =============================================================================
+
+# Data source paths (adjust for your machine)
+data_paths:
+  olist: 'data/Brazilian_E-Commerce_Public_Dataset/'
+  behavior: 'data/eCommerce_behavior_data_from_multi_category_store/'
+  retail_db: 'data/Retail_Analytics_DB/'  # ✅ RESTORED
+  
+  # Artifact output (separated by workflow)
+  artifacts:
+    manual: 'data/artifacts/manual/'
+    llm: 'data/artifacts/llm/'
+    mcp: 'data/artifacts/mcp/'
+
+# Database connection (passwords from .env)
+database:
+  host: 'localhost'
+  port: 5432
+  name: 'retail_analytics'
+  user: 'postgres'
+  # password loaded from .env
+
+  # ✅ NEW: SQL file paths for import
+  sql_files:
+    schema: 'data/Retail_Analytics_DB/schema.sql'
+    products: 'data/Retail_Analytics_DB/products.sql'
+    orders: 'data/Retail_Analytics_DB/orders.sql'
+    reviews: 'data/Retail_Analytics_DB/reviews.sql'
+    users: 'data/Retail_Analytics_DB/users.sql'
+
+# Analysis parameters
+analysis_params:
+  exchange_rate_brl_usd: 5.0
+  behavior_sample_rows: 2000000
+  chunked_processing_size: 500000
+  fuzzy_match_threshold: 75
+  pii_masking_enabled: false
