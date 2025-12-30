@@ -1,45 +1,86 @@
 """
-Tools Module
-============
-MCP Tool handlers for formatting and validation.
+MCP Server Tools Package (v2 - Conservative)
+============================================
 
-Tools:
-    Tool 1: get_context_summary - Context persistence
-    Tool 2: query_multi_source - Multi-source orchestration
-    Tool 3: check_schema_drift - Schema evolution detection
-    Tool 4: plan_analysis - Query decomposition (Sequential Thinking)
-    Tool 5: execute_analysis_step - Step execution
-    Tool 6: generate_analysis_code - Template-based code generation
-    Tool 7: recall_similar_analysis - Memory-based recall
+Design principles:
+- Explicit exports only
+- No side-effect imports
+- No cross-tool dependencies
+- Server owns all shared state (AWAM, SchemaGravity, etc.)
 """
+from .store_analysis_memory import (
+    handle_store_analysis_memory,
+    format_store_result,
+    validate_store_parameters
+)
 
-from .get_context_summary import format_context_summary
-from .query_multi_source import format_comparison_result, validate_query_parameters
-from .check_schema_drift import format_drift_report, validate_drift_check_parameters
-from .generate_analysis_code import format_code_generation_result, validate_generation_parameters
-from .plan_analysis import format_plan_result, validate_plan_parameters
-from .execute_analysis_step import format_execution_result, validate_execution_parameters
-from .recall_similar_analysis import format_recall_result, validate_recall_parameters
+# ---------------------------------------------------------------------------
+# recall_similar_analysis
+# ---------------------------------------------------------------------------
+
+from .recall_similar_analysis import (
+    recall_similar_analysis_impl,
+)
+
+# ---------------------------------------------------------------------------
+# check_schema_drift
+# ---------------------------------------------------------------------------
+
+from .check_schema_drift import (
+    check_schema_drift_impl,
+)
+
+# ---------------------------------------------------------------------------
+# query_multi_source
+# ---------------------------------------------------------------------------
+
+from .query_multi_source import (
+    query_multi_source_impl,
+    validate_query_parameters as validate_query_multi_source_parameters,
+)
+
+# ---------------------------------------------------------------------------
+# get_context_summary
+# ---------------------------------------------------------------------------
+
+from .get_context_summary import (
+    get_context_summary_impl,
+)
+
+# ---------------------------------------------------------------------------
+# query_database
+# ---------------------------------------------------------------------------
+
+from .query_database import (
+    validate_query_database_parameters,
+    format_query_result,
+    attach_intelligence_metadata,
+)
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
 
 __all__ = [
-    # Tool 1
-    'format_context_summary',
-    # Tool 2
-    'format_comparison_result',
-    'validate_query_parameters',
-    # Tool 3
-    'format_drift_report',
-    'validate_drift_check_parameters',
-    # Tool 4
-    'format_plan_result',
-    'validate_plan_parameters',
-    # Tool 5
-    'format_execution_result',
-    'validate_execution_parameters',
-    # Tool 6
-    'format_code_generation_result',
-    'validate_generation_parameters',
-    # Tool 7
-    'format_recall_result',
-    'validate_recall_parameters',
+    'handle_store_analysis_memory',
+    'format_store_result',
+    'validate_store_parameters',
+
+    # recall_similar_analysis
+    "recall_similar_analysis_impl",
+
+    # check_schema_drift
+    "check_schema_drift_impl",
+
+    # query_multi_source
+    "query_multi_source_impl",
+    "validate_query_multi_source_parameters",
+
+    # get_context_summary
+    "get_context_summary_impl",
+
+    # query_database
+    "validate_query_database_parameters",
+    "format_query_result",
+    "attach_intelligence_metadata",
 ]

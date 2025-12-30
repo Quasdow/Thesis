@@ -46,6 +46,7 @@ from .excel_loader import ExcelLoader
 from .json_loader import JSONLoader
 from .xml_loader import XMLLoader
 from .parquet_loader import ParquetLoader
+from .sql_loader import SQLFileLoader
 from .loader_factory import (
     LoaderFactory,
     load_data,
@@ -68,6 +69,7 @@ __all__ = [
     "JSONLoader",
     "XMLLoader",
     "ParquetLoader",
+    "SQLFileLoader",
     
     # Factory
     "LoaderFactory",

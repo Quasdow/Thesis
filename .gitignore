@@ -1,5 +1,26 @@
-data/
-.env
-alternative_notebooks/
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments
 .venv/
+.env
+
+# Data & artifacts
+data/
+.data/
+experiments/
+.all_copy_version/
+.src/
+.backup/
+
+# IDE
 .vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+claude_desktop_config.json
+.worktreeinclude.env 

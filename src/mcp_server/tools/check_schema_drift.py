@@ -1,455 +1,554 @@
-"""
-Tool 3: check_schema_drift
-==========================
-
-Purpose: Solve Limitation #3 - Schema Evolution Detection
-
-Provides:
-1. Checksum-based drift detection (original)
-2. Gravity-based semantic drift detection (NEW - holographic)
-
-The gravity-based approach can detect:
-- Semantic drift (column meaning changed)
-- Similar columns across sources
-- Suggested join conditions
-"""
-
-from typing import Dict, List, Tuple, Optional, Any
+import numpy as np
+from dataclasses import dataclass, field, asdict
+from typing import Dict, List, Optional, Any, Tuple
+from datetime import datetime
 import json
 import logging
+import math
+from pathlib import Path
+
+from intelligence.embeddings import EmbeddingEncoder, create_encoder
 
 logger = logging.getLogger(__name__)
 
-# Try to import holographic gravity
-try:
-    from ..holographic import SchemaGravity, DriftReport, DriftEvent
-    GRAVITY_AVAILABLE = True
-except ImportError:
-    GRAVITY_AVAILABLE = False
-    SchemaGravity = None
-    logger.info("Holographic gravity not available, using checksum-only mode")
 
-
-# Singleton gravity instance
-_gravity_instance: Optional[Any] = None
-
-
-def get_gravity_instance(storage_path: str = None) -> Optional[Any]:
-    """Get or create gravity instance."""
-    global _gravity_instance
-    
-    if not GRAVITY_AVAILABLE:
-        return None
-    
-    if _gravity_instance is None:
-        try:
-            import os
-            path = storage_path or os.environ.get(
-                "MCP_SCHEMA_GRAVITY_PATH",
-                "./data/schema_gravity"
-            )
-            _gravity_instance = SchemaGravity(storage_path=path)
-            logger.info(f"Initialized schema gravity at {path}")
-        except Exception as e:
-            logger.error(f"Failed to initialize gravity: {e}")
-    
-    return _gravity_instance
-
-
-def validate_drift_check_parameters(
-    sources: List[str],
-    auto_update: bool
-) -> Tuple[bool, str]:
-    """
-    Validate drift check parameters.
-    
-    Args:
-        sources: List of sources to check
-        auto_update: Auto-update flag
-    
-    Returns:
-        Tuple of (is_valid, error_message)
-    """
-    valid_sources = ['olist', 'retail']
-    
-    if not sources:
-        return False, "At least one source is required"
-    
-    for source in sources:
-        if source not in valid_sources:
-            return False, f"Invalid source: {source}. Valid sources: {valid_sources}"
-    
-    if not isinstance(auto_update, bool):
-        return False, "auto_update must be a boolean"
-    
-    return True, ""
-
-
-def format_drift_report(report: Dict, format_type: str = "markdown") -> str:
-    """
-    Format schema drift report.
-    
-    Args:
-        report: Drift detection report
-        format_type: Output format ('markdown', 'json', 'text')
-    
-    Returns:
-        Formatted string
-    """
-    if format_type == "json":
-        return json.dumps(report, indent=2, ensure_ascii=False)
-    
-    if format_type == "text":
-        return _format_as_text(report)
-    
-    # Default: markdown
-    return _format_as_markdown(report)
-
-
-def _format_as_markdown(report: Dict) -> str:
-    """Format as markdown."""
-    output = "# Schema Drift Detection Report\n\n"
-    
-    # Status
-    if report.get('drift_detected'):
-        output += "## ⚠️ Status: DRIFT DETECTED\n\n"
-    else:
-        output += "## ✅ Status: NO DRIFT\n\n"
-    
-    output += f"**Check Timestamp:** {report.get('check_timestamp', 'N/A')}\n"
-    output += f"**Sources Checked:** {', '.join(report.get('sources_checked', []))}\n"
-    output += f"**Auto-Updated:** {'Yes' if report.get('auto_updated') else 'No'}\n"
-    
-    # Detection method indicator (NEW)
-    if report.get('gravity_enabled'):
-        output += f"**Detection Mode:** 🔮 Holographic (Checksum + Gravity)\n"
-    else:
-        output += f"**Detection Mode:** 📋 Checksum Only\n"
-    
-    output += "\n"
-    
-    # Changes
-    if report.get('changes'):
-        output += "## Changes Detected\n\n"
-        
-        for i, change in enumerate(report['changes'], 1):
-            output += f"### Change {i}: {change.get('source', 'unknown')}.{change.get('dataset', 'unknown')}\n\n"
-            output += f"- **Type:** {change.get('type', 'unknown')}\n"
-            output += f"- **Impact:** {change.get('impact', 'UNKNOWN')}\n"
-            
-            # Checksum info
-            if change.get('checksum_before'):
-                output += f"- **Checksum Before:** `{change.get('checksum_before', 'N/A')}`\n"
-                output += f"- **Checksum After:** `{change.get('checksum_after', 'N/A')}`\n"
-            
-            # Gravity info (NEW)
-            if change.get('drift_distance'):
-                output += f"- **Semantic Distance:** {change['drift_distance']:.2f}\n"
-            
-            if change.get('severity'):
-                severity_icons = {
-                    'info': 'ℹ️',
-                    'warning': '⚠️',
-                    'critical': '🚨'
-                }
-                icon = severity_icons.get(change['severity'], '')
-                output += f"- **Severity:** {icon} {change['severity'].upper()}\n"
-            
-            # Details
-            details = change.get('details', {})
-            if details:
-                output += f"- **Details:**\n"
-                if 'row_count' in details:
-                    output += f"  - Row count: {details['row_count']:,}\n"
-                if 'column_count' in details:
-                    output += f"  - Column count: {details['column_count']}\n"
-                if 'columns_added' in details and details['columns_added']:
-                    output += f"  - Columns added: `{', '.join(details['columns_added'])}`\n"
-                if 'columns_removed' in details and details['columns_removed']:
-                    output += f"  - Columns removed: `{', '.join(details['columns_removed'])}`\n"
-            
-            output += "\n"
-    else:
-        output += "## No Changes Detected\n\n"
-        output += "All schemas match stored checksums.\n\n"
-    
-    # Gravity-specific section (NEW)
-    if report.get('gravity_events'):
-        output += "## 🔮 Semantic Analysis (Gravity-Based)\n\n"
-        
-        for event in report['gravity_events']:
-            drift_type = event.get('drift_type', 'unknown')
-            type_icons = {
-                'added': '➕',
-                'removed': '➖',
-                'type_change': '🔄',
-                'semantic': '🔀'
-            }
-            icon = type_icons.get(drift_type, '•')
-            
-            output += f"- {icon} **{event.get('column', 'unknown')}**: {drift_type}"
-            if event.get('drift_distance'):
-                output += f" (distance: {event['drift_distance']:.2f})"
-            if event.get('message'):
-                output += f" - {event['message']}"
-            output += "\n"
-        
-        output += "\n"
-    
-    # Recommendations
-    if report.get('recommendations'):
-        output += "## Recommendations\n\n"
-        for rec in report['recommendations']:
-            output += f"- {rec}\n"
-        output += "\n"
-    
-    return output
-
-
-def _format_as_text(report: Dict) -> str:
-    """Format as plain text."""
-    lines = [
-        "Schema Drift Detection Report",
-        "=" * 40,
-        f"Status: {'DRIFT DETECTED' if report.get('drift_detected') else 'NO DRIFT'}",
-        f"Timestamp: {report.get('check_timestamp', 'N/A')}",
-        f"Sources: {', '.join(report.get('sources_checked', []))}",
-        f"Auto-updated: {report.get('auto_updated', False)}",
-        f"Gravity enabled: {report.get('gravity_enabled', False)}",
-    ]
-    
-    if report.get('changes'):
-        lines.append("\nChanges:")
-        lines.append("-" * 20)
-        for change in report['changes']:
-            lines.append(
-                f"  {change.get('source', '?')}.{change.get('dataset', '?')}: "
-                f"{change.get('type', '?')} ({change.get('impact', 'UNKNOWN')})"
-            )
-    
-    if report.get('gravity_events'):
-        lines.append("\nSemantic Events:")
-        lines.append("-" * 20)
-        for event in report['gravity_events']:
-            lines.append(f"  {event.get('column', '?')}: {event.get('drift_type', '?')}")
-    
-    if report.get('recommendations'):
-        lines.append("\nRecommendations:")
-        lines.append("-" * 20)
-        for rec in report['recommendations']:
-            lines.append(f"  - {rec}")
-    
-    return "\n".join(lines)
-
-
-# ============================================================================
-# NEW: Gravity-based functions
-# ============================================================================
-
-def register_schema_with_gravity(
-    schema: Dict[str, Any],
-    source: str,
-    storage_path: str = None
-) -> Dict[str, Any]:
-    """
-    Register a schema with gravity field for semantic tracking.
-    
-    Args:
-        schema: Schema dictionary with 'columns' list
-        source: Source identifier (e.g., 'olist_orders')
-        storage_path: Path for gravity storage
-    
-    Returns:
-        Registration result
-    """
-    gravity = get_gravity_instance(storage_path)
-    
-    if gravity is None:
-        return {
-            "success": False,
-            "error": "Gravity not available",
-            "gravity_enabled": False
-        }
-    
-    try:
-        report = gravity.register_schema(schema, source)
-        return {
-            "success": True,
-            "source": source,
-            "columns_registered": len(schema.get("columns", [])),
-            "events": [e.to_dict() for e in report.events] if report.events else [],
-            "gravity_enabled": True
-        }
-    except Exception as e:
-        logger.error(f"Gravity registration failed: {e}")
-        return {
-            "success": False,
-            "error": str(e),
-            "gravity_enabled": False
-        }
-
-
-def check_semantic_drift(
-    schema: Dict[str, Any],
+@dataclass
+class ColumnConcept:
+    """A column represented as a concept in gravity field"""
+    name: str
+    dtype: str
     source: str
-) -> Dict[str, Any]:
-    """
-    Check for semantic drift using gravity field.
+    vector: Optional[List[float]] = None
     
-    Args:
-        schema: Current schema
-        source: Source identifier
+    # Gravity properties
+    mass: float = 1.0  # Importance/frequency
+    last_seen: str = field(default_factory=lambda: datetime.now().isoformat())
     
-    Returns:
-        Drift check result
-    """
-    gravity = get_gravity_instance()
+    # Usage tracking (for importance weighting)
+    usage_count: int = 0
+    success_count: int = 0
     
-    if gravity is None:
+    # Metadata
+    sample_values: List[Any] = field(default_factory=list)
+    description: str = ""
+    
+    def to_dict(self) -> dict:
+        return asdict(self)
+    
+    @classmethod
+    def from_dict(cls, data: dict) -> "ColumnConcept":
+        return cls(**data)
+    
+    def success_rate(self) -> float:
+        """Calculate success rate of analyses using this column"""
+        if self.usage_count == 0:
+            return 0.0
+        return self.success_count / self.usage_count
+
+
+@dataclass
+class DriftEvent:
+    """A schema drift event with importance-weighted impact"""
+    column: str
+    source: str
+    drift_type: str  # "added", "removed", "type_change", "semantic"
+    severity: str  # "low", "medium", "high", "critical"
+    
+    # IWSDD Impact Score
+    column_importance: float = 0.0  # w_c
+    change_severity: float = 0.0    # s_c
+    impact_score: float = 0.0       # w_c × s_c
+    
+    old_value: Optional[str] = None
+    new_value: Optional[str] = None
+    drift_distance: float = 0.0
+    message: str = ""
+    
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
+class DriftReport:
+    """Report of schema drift analysis with aggregated impact"""
+    source: str
+    has_drift: bool
+    severity: str  # "none", "low", "medium", "high", "critical"
+    
+    events: List[DriftEvent] = field(default_factory=list)
+    
+    # IWSDD Aggregated Impact
+    total_impact: float = 0.0
+    
+    summary: str = ""
+    checked_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    
+    def to_dict(self) -> dict:
         return {
-            "has_drift": False,
-            "gravity_enabled": False,
-            "events": []
-        }
-    
-    try:
-        report = gravity.check_drift(schema, source)
-        return {
-            "has_drift": report.has_drift,
-            "severity": report.severity,
-            "events": [e.to_dict() for e in report.events],
-            "gravity_enabled": True
-        }
-    except Exception as e:
-        logger.error(f"Gravity drift check failed: {e}")
-        return {
-            "has_drift": False,
-            "gravity_enabled": False,
-            "error": str(e),
-            "events": []
+            **asdict(self),
+            "events": [e.to_dict() for e in self.events],
+            "total_impact": round(self.total_impact, 4)
         }
 
 
-def find_similar_columns(
-    query: str,
-    top_k: int = 5,
-    source_filter: str = None
-) -> Dict[str, Any]:
+class SchemaGravity:
     """
-    Find columns similar to a description using gravity.
+    COMPLETE IWSDD Implementation (Section 4.6)
     
-    Args:
-        query: Description to search (e.g., "customer identifier")
-        top_k: Number of results
-        source_filter: Limit to specific source
-    
-    Returns:
-        Search result with matches
+    Implements:
+    1. Column importance weighting (4.6.3)
+    2. Schema baseline management (4.6.4)
+    3. Drift detection pipeline (4.6.5)
+    4. Impact computation (4.6.6)
+    5. Severity classification (4.6.7)
     """
-    gravity = get_gravity_instance()
     
-    if gravity is None:
-        return {
-            "success": False,
-            "error": "Gravity not available",
-            "matches": []
-        }
+    # ========================================================================
+    # TYPE WEIGHTS (Section 4.6.3)
+    # ========================================================================
+    TYPE_WEIGHTS = {
+        "numeric": 1.5,
+        "datetime": 1.3,
+        "categorical": 1.0,
+        "text": 0.5,
+        "boolean": 1.0,
+        "unknown": 0.3
+    }
     
-    try:
-        matches = gravity.find_similar_columns(
-            query=query,
-            top_k=top_k,
-            source_filter=source_filter
+    # CHANGE SEVERITY WEIGHTS (Section 4.6.6)
+    CHANGE_SEVERITY = {
+        "type_change": 1.0,      # Breaking change - prevents casting, breaks predicates
+        "removed": 1.0,          # Breaking change - column gone, SELECT * fails (same as type_change)
+        "rename": 1.0,           # Breaking change - query column refs fail (same as type_change)
+        "semantic": 0.4,         # Semantic drift - interpretation mismatch
+        "added": 0.2,            # Backward compatible - can ignore in legacy queries
+        "nullability": 0.3       # Minor - filtering affected but usually backward-compatible
+    }
+    
+    # SEVERITY THRESHOLDS (Section 4.6.7)
+    SEVERITY_THRESHOLDS = {
+        "low": 1.0,
+        "medium": 2.0,
+        "high": 3.0,
+        "critical": float('inf')
+    }
+    
+    def __init__(
+        self,
+        encoder: Optional[EmbeddingEncoder] = None,
+        storage_path: Optional[str] = None
+    ):
+        self.encoder = encoder or create_encoder("auto")
+        self.storage_path = Path(storage_path) if storage_path else None
+        
+        # In-memory storage
+        self._concepts: Dict[str, Dict[str, ColumnConcept]] = {}
+        
+        # Load if storage exists
+        if self.storage_path:
+            self.storage_path.mkdir(parents=True, exist_ok=True)
+            self._load()
+    
+    def _load(self):
+        """Load from disk"""
+        if not self.storage_path:
+            return
+        
+        state_file = self.storage_path / "schema_gravity.json"
+        if state_file.exists():
+            try:
+                with open(state_file, "r") as f:
+                    data = json.load(f)
+                    for source, columns in data.get("concepts", {}).items():
+                        self._concepts[source] = {
+                            name: ColumnConcept.from_dict(col)
+                            for name, col in columns.items()
+                        }
+                logger.info(f"[SchemaGravity] Loaded: {len(self._concepts)} sources")
+            except Exception as e:
+                logger.error(f"[SchemaGravity] Load failed: {e}")
+    
+    def _save(self):
+        """Save to disk"""
+        if not self.storage_path:
+            return
+        
+        state_file = self.storage_path / "schema_gravity.json"
+        try:
+            with open(state_file, "w") as f:
+                json.dump({
+                    "concepts": {
+                        source: {name: col.to_dict() for name, col in columns.items()}
+                        for source, columns in self._concepts.items()
+                    },
+                    "saved_at": datetime.now().isoformat()
+                }, f, indent=2)
+        except Exception as e:
+            logger.error(f"[SchemaGravity] Save failed: {e}")
+    
+    # ========================================================================
+    # COLUMN IMPORTANCE WEIGHTING (Section 4.6.3)
+    # ========================================================================
+    
+    def _normalize_dtype(self, dtype: str) -> str:
+        """Normalize dtype to canonical category"""
+        dtype_lower = str(dtype).lower()
+        
+        if any(x in dtype_lower for x in ['int', 'float', 'decimal', 'numeric']):
+            return 'numeric'
+        elif any(x in dtype_lower for x in ['date', 'time', 'datetime']):
+            return 'datetime'
+        elif any(x in dtype_lower for x in ['bool']):
+            return 'boolean'
+        elif any(x in dtype_lower for x in ['object', 'string', 'str']):
+            # Heuristic: if low cardinality, might be categorical
+            return 'categorical'  # Conservative default
+        else:
+            return 'unknown'
+    
+    def _calculate_column_importance(self, concept: ColumnConcept) -> float:
+        """
+        Calculate column importance weight (Section 4.6.3).
+        
+        Formula:
+            w_c = w_type + w_usage + w_success
+            final = min(w_c, 3.0)
+        
+        Where:
+            w_type = base type weight
+            w_usage = 0.1 * log(1 + usage_count)
+            w_success = 0.2 * success_rate
+        """
+        
+        # Type weight
+        normalized_dtype = self._normalize_dtype(concept.dtype)
+        w_type = self.TYPE_WEIGHTS.get(normalized_dtype, 0.3)
+        
+        # Usage weight: w_usage = 0.1 * log(1 + usage_count)
+        w_usage = 0.1 * math.log(1 + concept.usage_count)
+        
+        # Success weight: w_success = 0.2 * success_rate
+        w_success = 0.2 * concept.success_rate()
+        
+        # Aggregate and cap at 3.0
+        importance = w_type + w_usage + w_success
+        importance = min(importance, 3.0)
+        
+        logger.debug(
+            f"[Importance] {concept.name}: "
+            f"type={w_type:.2f} + usage={w_usage:.2f} + success={w_success:.2f} = {importance:.2f}"
         )
         
-        return {
-            "success": True,
-            "query": query,
-            "matches": [
-                {"source": s, "column": c, "similarity": round(sim, 3)}
-                for s, c, sim in matches
-            ]
-        }
-    except Exception as e:
-        logger.error(f"Column search failed: {e}")
-        return {
-            "success": False,
-            "error": str(e),
-            "matches": []
-        }
-
-
-def match_columns_across_sources(
-    source_a: str,
-    source_b: str,
-    min_similarity: float = 0.7
-) -> Dict[str, Any]:
-    """
-    Find matching columns between two sources.
+        return importance
     
-    Useful for:
-    - Suggesting join conditions
-    - Data integration planning
+    # ========================================================================
+    # CHANGE IMPACT COMPUTATION (Section 4.6.6)
+    # ========================================================================
     
-    Args:
-        source_a: First source
-        source_b: Second source
-        min_similarity: Minimum similarity threshold
-    
-    Returns:
-        Matching columns
-    """
-    gravity = get_gravity_instance()
-    
-    if gravity is None:
-        return {
-            "success": False,
-            "error": "Gravity not available",
-            "matches": []
-        }
-    
-    try:
-        matches = gravity.match_columns_across_sources(
-            source_a=source_a,
-            source_b=source_b,
-            min_similarity=min_similarity
+    def _compute_impact(
+        self,
+        column: str,
+        drift_type: str,
+        concept: Optional[ColumnConcept] = None
+    ) -> Tuple[float, float]:
+        """
+        Compute importance-weighted impact (Section 4.6.6).
+        
+        Returns:
+            (column_importance, impact_score)
+        
+        Formula:
+            impact = w_c × s_c
+        """
+        
+        # Column importance
+        if concept:
+            w_c = self._calculate_column_importance(concept)
+        else:
+            # No historical data - use base weight for unknown column
+            w_c = self.TYPE_WEIGHTS.get('unknown', 0.3)
+        
+        # Change severity
+        s_c = self.CHANGE_SEVERITY.get(drift_type, 0.5)
+        
+        # Impact: w_c × s_c
+        impact = w_c * s_c
+        
+        logger.debug(
+            f"[Impact] {column} ({drift_type}): "
+            f"w_c={w_c:.2f} × s_c={s_c:.2f} = {impact:.2f}"
         )
         
-        return {
-            "success": True,
-            "source_a": source_a,
-            "source_b": source_b,
-            "matches": matches,
-            "total_matches": len(matches)
-        }
-    except Exception as e:
-        logger.error(f"Column matching failed: {e}")
-        return {
-            "success": False,
-            "error": str(e),
-            "matches": []
-        }
-
-
-def get_gravity_statistics() -> Dict[str, Any]:
-    """Get gravity field statistics."""
-    gravity = get_gravity_instance()
+        return w_c, impact
     
-    if gravity is None:
-        return {
-            "gravity_available": False,
-            "total_sources": 0,
-            "total_columns": 0
-        }
+    # ========================================================================
+    # SEVERITY CLASSIFICATION (Section 4.6.7)
+    # ========================================================================
     
-    try:
-        stats = gravity.get_statistics()
+    def _classify_severity(self, total_impact: float) -> str:
+        """
+        Classify severity from aggregated impact (Section 4.6.7).
+        
+        Used for BOTH:
+        - Overall report severity (from sum of all events)
+        - Individual event severity (from event-level impact)
+        
+        This ensures consistency: event severity always matches impact-based
+        classification, eliminating hardcoded severity mismatches.
+        
+        Thresholds (data-driven per 5 drift scenarios):
+            I_drift < 1.0: LOW (backward compatible)
+            1.0 ≤ I_drift < 2.0: MEDIUM (single breaking change)
+            2.0 ≤ I_drift < 3.0: HIGH (multiple breaking changes)
+            I_drift ≥ 3.0: CRITICAL (severe schema redesign)
+        """
+        if total_impact < 1.0:
+            return "low"
+        elif total_impact < 2.0:
+            return "medium"
+        elif total_impact < 3.0:
+            return "high"
+        else:
+            return "critical"
+    
+    def _create_column_text(self, col: Dict[str, Any]) -> str:
+        """Create text representation for embedding"""
+        parts = [col.get("name", "")]
+        if col.get("dtype"):
+            parts.append(col["dtype"])
+        if col.get("description"):
+            parts.append(col["description"])
+        samples = col.get("sample_values", [])
+        if samples:
+            parts.append(f"values: {', '.join(str(s) for s in samples[:3])}")
+        return " ".join(parts)
+    
+    # ========================================================================
+    # DRIFT DETECTION PIPELINE (Section 4.6.5)
+    # ========================================================================
+    
+    def register_schema(
+        self,
+        schema: Dict[str, Any],
+        source: str
+    ) -> DriftReport:
+        """
+        Register or update a schema (immutable baseline).
+        
+        Implements Section 4.6.4: Explicit baseline management.
+        """
+        columns = schema.get("columns", [])
+        events = []
+        
+        existing = self._concepts.get(source, {})
+        new_concepts = {}
+        
+        total_impact = 0.0
+        
+        for col in columns:
+            name = col.get("name", "")
+            if not name:
+                continue
+            
+            col_text = self._create_column_text(col)
+            vector = self.encoder.encode(col_text).tolist()
+            
+            if name in existing:
+                old_concept = existing[name]
+                
+                # Check type change
+                if col.get("dtype") and old_concept.dtype != col.get("dtype"):
+                    w_c, impact = self._compute_impact("type_change", "type_change", old_concept)
+                    total_impact += impact
+                    
+                    events.append(DriftEvent(
+                        column=name,
+                        source=source,
+                        drift_type="type_change",
+                        severity=self._classify_severity(impact),
+                        column_importance=w_c,
+                        change_severity=self.CHANGE_SEVERITY["type_change"],
+                        impact_score=impact,
+                        old_value=old_concept.dtype,
+                        new_value=col.get("dtype"),
+                        message=f"Type: {old_concept.dtype} → {col.get('dtype')} "
+                                f"(impact: {impact:.2f})"
+                    ))
+                
+                # Update concept
+                new_concepts[name] = ColumnConcept(
+                    name=name,
+                    dtype=col.get("dtype", old_concept.dtype),
+                    source=source,
+                    vector=vector,
+                    mass=old_concept.mass + 0.1,
+                    usage_count=old_concept.usage_count + 1,
+                    success_count=old_concept.success_count,
+                    sample_values=col.get("sample_values", []),
+                    description=col.get("description", "")
+                )
+            else:
+                # New column (backward compatible)
+                w_c, impact = self._compute_impact(name, "added", None)
+                total_impact += impact
+                
+                events.append(DriftEvent(
+                    column=name,
+                    source=source,
+                    drift_type="added",
+                    severity=self._classify_severity(impact),
+                    column_importance=w_c,
+                    change_severity=self.CHANGE_SEVERITY["added"],
+                    impact_score=impact,
+                    message=f"New column (impact: {impact:.2f})"
+                ))
+                
+                new_concepts[name] = ColumnConcept(
+                    name=name,
+                    dtype=col.get("dtype", "unknown"),
+                    source=source,
+                    vector=vector,
+                    sample_values=col.get("sample_values", []),
+                    description=col.get("description", "")
+                )
+        
+        # Check for removed columns
+        for name in existing:
+            if name not in new_concepts:
+                w_c, impact = self._compute_impact(name, "removed", existing[name])
+                total_impact += impact
+                
+                events.append(DriftEvent(
+                    column=name,
+                    source=source,
+                    drift_type="removed",
+                    severity=self._classify_severity(impact),
+                    column_importance=w_c,
+                    change_severity=self.CHANGE_SEVERITY["removed"],
+                    impact_score=impact,
+                    message=f"Removed column (impact: {impact:.2f}) - breaks queries"
+                ))
+        
+        # Update storage
+        self._concepts[source] = new_concepts
+        self._save()
+        
+        # Determine overall severity from total impact
+        severity = self._classify_severity(total_impact)
+        
+        return DriftReport(
+            source=source,
+            has_drift=len(events) > 0,
+            severity=severity,
+            events=events,
+            total_impact=total_impact,
+            summary=f"Schema '{source}': {len(new_concepts)} cols, "
+                    f"{len(events)} changes, impact={total_impact:.2f}"
+        )
+    
+    def check_drift(
+        self,
+        schema: Dict[str, Any],
+        source: str
+    ) -> DriftReport:
+        """
+        Check for drift without updating baseline (read-only).
+        """
+        columns = schema.get("columns", [])
+        events = []
+        
+        existing = self._concepts.get(source, {})
+        
+        if not existing:
+            return DriftReport(
+                source=source,
+                has_drift=False,
+                severity="none",
+                summary=f"No baseline for '{source}'"
+            )
+        
+        current_names = set()
+        total_impact = 0.0
+        
+        for col in columns:
+            name = col.get("name", "")
+            if not name:
+                continue
+            current_names.add(name)
+            
+            if name in existing:
+                old_concept = existing[name]
+                
+                # Type change
+                if col.get("dtype") and old_concept.dtype != col.get("dtype"):
+                    w_c, impact = self._compute_impact(name, "type_change", old_concept)
+                    total_impact += impact
+                    
+                    events.append(DriftEvent(
+                        column=name,
+                        source=source,
+                        drift_type="type_change",
+                        severity=self._classify_severity(impact),
+                        column_importance=w_c,
+                        change_severity=self.CHANGE_SEVERITY["type_change"],
+                        impact_score=impact,
+                        old_value=old_concept.dtype,
+                        new_value=col.get("dtype"),
+                        message=f"Type: {old_concept.dtype} → {col.get('dtype')} "
+                                f"(impact: {impact:.2f})"
+                    ))
+            else:
+                w_c, impact = self._compute_impact(name, "added", None)
+                total_impact += impact
+                
+                events.append(DriftEvent(
+                    column=name,
+                    source=source,
+                    drift_type="added",
+                    severity=self._classify_severity(impact),
+                    column_importance=w_c,
+                    change_severity=self.CHANGE_SEVERITY["added"],
+                    impact_score=impact,
+                    message=f"New column (impact: {impact:.2f})"
+                ))
+        
+        # Removed columns (BREAKING)
+        for name in existing:
+            if name not in current_names:
+                w_c, impact = self._compute_impact(name, "removed", existing[name])
+                total_impact += impact
+                
+                events.append(DriftEvent(
+                    column=name,
+                    source=source,
+                    drift_type="removed",
+                    severity=self._classify_severity(impact),
+                    column_importance=w_c,
+                    change_severity=self.CHANGE_SEVERITY["removed"],
+                    impact_score=impact,
+                    message=f"Removed (impact: {impact:.2f}) - breaks queries"
+                ))
+        
+        # Classify severity
+        severity = self._classify_severity(total_impact)
+        
+        return DriftReport(
+            source=source,
+            has_drift=len(events) > 0,
+            severity=severity,
+            events=events,
+            total_impact=total_impact,
+            summary=f"Drift check: {len(events)} changes, total impact={total_impact:.2f}"
+        )
+    
+    def get_statistics(self) -> Dict[str, Any]:
+        """Get statistics"""
+        total_concepts = sum(len(cols) for cols in self._concepts.values())
+        
         return {
-            "gravity_available": True,
-            **stats
-        }
-    except Exception as e:
-        return {
-            "gravity_available": False,
-            "error": str(e)
+            "total_sources": len(self._concepts),
+            "total_columns": total_concepts,
+            "sources": {
+                source: len(cols) for source, cols in self._concepts.items()
+            }
         }

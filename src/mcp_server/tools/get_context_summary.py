@@ -1,108 +1,183 @@
 """
-Tool 1: get_context_summary
-===========================
-Purpose: Solve Limitation #1 - Context Persistence
+Tool: get_context_summary (v2 - Conservative)
+=============================================
 
-Provides formatting utilities for context summary output.
+Purpose:
+- Provide a comprehensive snapshot of the current analytics context
+- Explain available data, schemas, and relationships
+- Expose intelligence-layer status (read-only)
+
+Design principles:
+- No learning
+- No mutation
+- No control flow decisions
 """
 
-from typing import Dict
+from typing import Dict, Any
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 
-def format_context_summary(summary: Dict, format_type: str = "markdown") -> str:
+async def get_context_summary_impl(
+    reload: bool = False,
+    format: str = "json",
+    **kwargs
+) -> Dict[str, Any]:
     """
-    Format context summary for output.
-    
+    Get analytics context summary.
+
     Args:
-        summary: Context summary dictionary
-        format_type: Output format ('markdown', 'json', 'text')
-    
+        reload: Force reload context from storage
+        format: json | markdown | text
+
     Returns:
-        Formatted string
+        dict: Context summary
     """
-    if format_type == "json":
-        return json.dumps(summary, indent=2, ensure_ascii=False)
-    
-    if format_type == "text":
-        return _format_as_text(summary)
-    
-    # Default: markdown
-    return _format_as_markdown(summary)
+
+    try:
+        # Lazy import from server (already initialized)
+        from mcp_server.server import context_manager, awam_engine, schema_gravity
+
+        if context_manager is None:
+            return {
+                "success": False,
+                "error": "ContextManager not initialized"
+            }
+
+        # Reload if requested
+        if reload:
+            context_manager.load_context(force_reload=True)
+
+        summary = context_manager.get_context_summary()
+
+        # ------------------------------------------------------------------
+        # Intelligence status (READ-ONLY, no inference)
+        # ------------------------------------------------------------------
+        intelligence_status = {
+            "analysis_memory_enabled": awam_engine is not None,
+            "schema_gravity_enabled": schema_gravity is not None
+        }
+
+        if awam_engine:
+            try:
+                intelligence_status["analysis_memory_stats"] = awam_engine.get_statistics()
+            except Exception as e:
+                intelligence_status["analysis_memory_stats"] = {
+                    "error": str(e)
+                }
+
+        if schema_gravity:
+            try:
+                intelligence_status["schema_gravity_stats"] = schema_gravity.get_statistics()
+            except Exception as e:
+                intelligence_status["schema_gravity_stats"] = {
+                    "error": str(e)
+                }
+
+        result = {
+            "success": True,
+            "context": summary,
+            "intelligence_status": intelligence_status
+        }
+
+        if format == "json":
+            return result
+
+        if format == "text":
+            return {
+                "success": True,
+                "text": _format_as_text(result)
+            }
+
+        # markdown
+        return {
+            "success": True,
+            "markdown": _format_as_markdown(result)
+        }
+
+    except Exception as e:
+        logger.error(f"get_context_summary failed: {e}", exc_info=True)
+        return {
+            "success": False,
+            "error": str(e)
+        }
 
 
-def _format_as_markdown(summary: Dict) -> str:
-    """Format as markdown."""
-    response = "# Analytics Context Summary\n\n"
-    response += f"**Last Updated:** {summary['last_updated']}\n"
-    response += f"**Total Datasets:** {summary['metadata'].get('total_datasets', 0)}\n"
-    response += f"**Total Rows:** {summary['metadata'].get('total_rows', 0):,}\n"
-    response += f"**Cached Queries:** {summary['cached_queries']}\n\n"
-    
-    response += "## Data Sources\n\n"
-    
-    for source_name, source_data in summary['sources'].items():
-        response += f"### {source_name.upper()}\n"
-        response += f"- **Type:** {source_data.get('type', 'unknown')}\n"
-        response += f"- **Loaded:** {source_data.get('loaded_at', 'N/A')}\n"
-        
-        if source_data.get('type') == 'csv':
-            datasets = source_data.get('datasets', {})
-            response += f"- **Datasets:** {len(datasets)}\n\n"
-            
-            for dataset_name, dataset in datasets.items():
-                response += f"#### {dataset_name}\n"
-                response += f"- Rows: {dataset.get('row_count', 0):,}\n"
-                response += f"- Columns: {dataset.get('column_count', 0)}\n"
-                response += f"- Fingerprint: `{dataset.get('schema_fingerprint', 'N/A')}`\n"
-                columns = dataset.get('columns', [])
-                if columns:
-                    response += f"- Columns: `{', '.join(str(c) for c in columns)}`\n"
-                response += "\n"
-        
-        elif source_data.get('type') == 'postgresql':
-            response += f"- **Database:** {source_data.get('database', 'N/A')}\n"
-            response += f"- **Rows:** {source_data.get('row_count', 0):,}\n"
-            response += f"- **Columns:** {source_data.get('column_count', 0)}\n"
-            response += f"- **Fingerprint:** `{source_data.get('schema_fingerprint', 'N/A')}`\n"
-            columns = source_data.get('columns', [])
-            if columns:
-                response += f"- **Columns:** `{', '.join(str(c) for c in columns)}`\n"
-            response += "\n"
-    
-    response += "## Known Relationships\n\n"
-    for rel_name, rel_data in summary.get('relationships', {}).items():
-        response += f"- **{rel_name}**\n"
-        response += f"  - Key: `{rel_data.get('key', 'N/A')}`\n"
-        response += f"  - Type: {rel_data.get('type', 'N/A')}\n"
-    
-    return response
+# ---------------------------------------------------------------------------
+# Formatting helpers
+# ---------------------------------------------------------------------------
+
+def _format_as_markdown(payload: Dict[str, Any]) -> str:
+    ctx = payload["context"]
+    intel = payload["intelligence_status"]
+
+    md = "# Analytics Context Summary\n\n"
+
+    md += f"**Last Updated:** {ctx.get('last_updated', 'N/A')}\n\n"
+
+    meta = ctx.get("metadata", {})
+    md += "## Overview\n\n"
+    md += f"- **Total Datasets:** {meta.get('total_datasets', 0)}\n"
+    md += f"- **Total Rows:** {meta.get('total_rows', 0):,}\n"
+    md += f"- **Cached Queries:** {ctx.get('cached_queries', 0)}\n\n"
+
+    md += "## Data Sources\n\n"
+    for source, data in ctx.get("sources", {}).items():
+        md += f"### {source}\n"
+        md += f"- Type: {data.get('type', 'unknown')}\n"
+        md += f"- Loaded At: {data.get('loaded_at', 'N/A')}\n"
+
+        if "datasets" in data:
+            md += f"- Datasets: {len(data['datasets'])}\n"
+            for ds_name, ds in data["datasets"].items():
+                md += f"  - **{ds_name}**: {ds.get('row_count', 0):,} rows, "
+                md += f"{ds.get('column_count', 0)} columns\n"
+        md += "\n"
+
+    md += "## Relationships\n\n"
+    for rel, rel_data in ctx.get("relationships", {}).items():
+        md += f"- **{rel}**: {rel_data.get('type', 'N/A')} "
+        md += f"(key: `{rel_data.get('key', 'N/A')}`)\n"
+    md += "\n"
+
+    md += "## Intelligence Layer Status\n\n"
+    md += f"- Analysis Memory Enabled: {'✅' if intel['analysis_memory_enabled'] else '❌'}\n"
+    md += f"- Schema Gravity Enabled: {'✅' if intel['schema_gravity_enabled'] else '❌'}\n\n"
+
+    if intel.get("analysis_memory_stats"):
+        md += "### Analysis Memory Stats\n"
+        for k, v in intel["analysis_memory_stats"].items():
+            md += f"- {k}: {v}\n"
+        md += "\n"
+
+    if intel.get("schema_gravity_stats"):
+        md += "### Schema Gravity Stats\n"
+        for k, v in intel["schema_gravity_stats"].items():
+            md += f"- {k}: {v}\n"
+        md += "\n"
+
+    return md
 
 
-def _format_as_text(summary: Dict) -> str:
-    """Format as plain text."""
+def _format_as_text(payload: Dict[str, Any]) -> str:
+    ctx = payload["context"]
+    intel = payload["intelligence_status"]
+
     lines = [
         "Analytics Context Summary",
         "=" * 40,
-        f"Last Updated: {summary['last_updated']}",
-        f"Total Datasets: {summary['metadata'].get('total_datasets', 0)}",
-        f"Total Rows: {summary['metadata'].get('total_rows', 0):,}",
-        f"Cached Queries: {summary['cached_queries']}",
+        f"Last Updated: {ctx.get('last_updated', 'N/A')}",
         "",
-        "Data Sources:",
-        "-" * 20,
+        "Overview:",
+        f"  Total Datasets: {ctx.get('metadata', {}).get('total_datasets', 0)}",
+        f"  Total Rows: {ctx.get('metadata', {}).get('total_rows', 0):,}",
+        f"  Cached Queries: {ctx.get('cached_queries', 0)}",
+        "",
+        "Intelligence Layer:",
+        f"  Analysis Memory: {'ENABLED' if intel['analysis_memory_enabled'] else 'DISABLED'}",
+        f"  Schema Gravity: {'ENABLED' if intel['schema_gravity_enabled'] else 'DISABLED'}",
     ]
-    
-    for source_name, source_data in summary['sources'].items():
-        lines.append(f"\n{source_name.upper()}:")
-        lines.append(f"  Type: {source_data.get('type', 'unknown')}")
-        lines.append(f"  Loaded: {source_data.get('loaded_at', 'N/A')}")
-        
-        if source_data.get('type') == 'csv':
-            for dataset_name, dataset in source_data.get('datasets', {}).items():
-                lines.append(f"  {dataset_name}: {dataset.get('row_count', 0):,} rows")
-        elif source_data.get('type') == 'postgresql':
-            lines.append(f"  Database: {source_data.get('database', 'N/A')}")
-            lines.append(f"  Rows: {source_data.get('row_count', 0):,}")
-    
+
     return "\n".join(lines)

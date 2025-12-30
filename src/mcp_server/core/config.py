@@ -19,7 +19,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-
+HOLOGRAPHIC_AVAILABLE = False
 @dataclass
 class DatabaseConfig:
     """PostgreSQL database configuration."""

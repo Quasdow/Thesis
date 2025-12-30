@@ -1,0 +1,25 @@
+# Environment files
+.env
+.env.local
+.env.*
+
+# IDE settings
+.vscode/settings.json
+.idea/
+
+# Local config
+config/settings.local.yaml
+**/.claude/settings.local.json
+
+# Virtual environment (if needed)
+.venv/
+
+# Data files for testing
+data/artifacts/
+
+# Memory databases
+data/memory/
+*.db
+
+# Logs
+*.log

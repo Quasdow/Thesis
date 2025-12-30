@@ -185,7 +185,22 @@ class LoaderFactory:
         # Get loader and load
         try:
             loader = self.get_loader(format_type, kwargs)
-            return loader.load(path, **kwargs)
+            result = loader.load(path, **kwargs)
+
+            # === SCHEMA GRAVITY HOOK (NEW) ===
+            if result.success and result.schema:
+                try:
+                    from mcp_server.server import schema_gravity
+                    if schema_gravity:
+                        schema_gravity.register_schema(
+                            schema=result.schema,
+                            source=str(path)   # source ID = file path (ổn cho evaluation)
+                        )
+                except Exception as e:
+                    logger.warning(f"[SchemaGravity] register failed: {e}")
+
+            return result
+
         except Exception as e:
             logger.error(f"Load failed: {e}")
             return LoadResult(

@@ -6,7 +6,9 @@
 data_paths:
   olist: 'data/Brazilian_E-Commerce_Public_Dataset/'
   behavior: 'data/eCommerce_behavior_data_from_multi_category_store/'
-  retail_db: 'data/Retail_Analytics_DB/'  # ✅ RESTORED
+  retail_db: 'data/Retail_Analytics_DB/'
+  us_flights: 'data/2022_USDomestic_Flights_Parquet_Dataset'
+  covid_trials: 'data/COVID_19_Clinical_Trials_dataset'
   
   # Artifact output (separated by workflow)
   artifacts:
